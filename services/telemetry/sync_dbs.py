@@ -17,10 +17,12 @@ Requires: psql on PATH (any recent client). No Python deps.
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 HERE = Path(__file__).parent
 
@@ -61,13 +63,35 @@ PREPARE_SQL = (
 
 
 def psql(url: str, sql: str) -> str:
+    clean_url, extra_env = _argv_safe_url(url)
     proc = subprocess.run(
-        ["psql", url, "-v", "ON_ERROR_STOP=1", "-tAc", sql],
+        ["psql", clean_url, "-v", "ON_ERROR_STOP=1", "-tAc", sql],
         capture_output=True, text=True,
+        env={**os.environ, **extra_env} if extra_env else None,
     )
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip())
     return proc.stdout.strip()
+
+
+def _argv_safe_url(url: str) -> tuple[str, dict[str, str]]:
+    """Split any password out of a libpq URL so it never rides argv.
+
+    ``psql <url>`` puts the whole connection string on the command line,
+    where every local account can read it from ``ps``. The password is moved
+    to ``PGPASSWORD`` in the child environment instead, which is not exposed
+    that way.
+    """
+    parts = urlsplit(url)
+    if parts.password is None:
+        return url, {}
+    userinfo = parts.username or ""
+    host = parts.hostname or ""
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    netloc = f"{userinfo}@{host}" if userinfo else host
+    clean = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    return clean, {"PGPASSWORD": unquote(parts.password)}
 
 
 def urls_from_dev_vars() -> tuple[str, str]:
@@ -97,9 +121,10 @@ def copy_missing(src: str, dst: str, src_name: str, dst_name: str,
         # types but no sequences/defaults. One psql session, data
         # inline, so COPY and the INSERT share the temp table.
         dump = subprocess.run(
-            ["psql", src, "-v", "ON_ERROR_STOP=1",
+            ["psql", _argv_safe_url(src)[0], "-v", "ON_ERROR_STOP=1",
              "-c", f"\\copy {table} ({col_list}) TO STDOUT"],
             capture_output=True, text=True,
+            env={**os.environ, **_argv_safe_url(src)[1]} if _argv_safe_url(src)[1] else None,
         )
         if dump.returncode != 0:
             raise RuntimeError(f"{table} dump: {dump.stderr.strip()}")
@@ -117,8 +142,9 @@ def copy_missing(src: str, dst: str, src_name: str, dst_name: str,
             f"ON CONFLICT ({key_list}) {conflict};\n"
         )
         load = subprocess.run(
-            ["psql", dst, "-v", "ON_ERROR_STOP=1", "-f", "-"],
+            ["psql", _argv_safe_url(dst)[0], "-v", "ON_ERROR_STOP=1", "-f", "-"],
             input=script, capture_output=True, text=True,
+            env={**os.environ, **_argv_safe_url(dst)[1]} if _argv_safe_url(dst)[1] else None,
         )
         if load.returncode != 0:
             raise RuntimeError(f"{table} load: {load.stderr.strip()}")
