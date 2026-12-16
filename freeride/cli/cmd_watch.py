@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -69,10 +70,25 @@ def _fmt_ts(ts: float) -> str:
     return f"{lt.tm_hour:02d}:{lt.tm_min:02d}:{lt.tm_sec:02d}.{ms:03d}"
 
 
+# C0/C1 control characters, including ESC and the CSI introducer. Event
+# fields (model ids, provider names) are client-influenced strings; printing
+# them raw would let a crafted value repaint the operator's terminal or forge
+# log lines. They are rendered visibly escaped instead.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _clean_field(value: Any) -> str:
+    """Render an untrusted event field with control characters escaped."""
+    text = str(value)
+    if _CONTROL_CHARS.search(text):
+        text = _CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group(0)):02x}", text)
+    return text
+
+
 def _format_event(rec: dict[str, Any], no_color: bool) -> str | None:
     typ = rec.get("type")
     ts = _fmt_ts(rec.get("ts", time.time()))
-    rid = rec.get("request_id", "?")[:14]
+    rid = _clean_field(rec.get("request_id", "?"))[:14]
     grey = "" if no_color else _GREY
     bold = "" if no_color else _BOLD
     reset = "" if no_color else _RESET
@@ -81,18 +97,18 @@ def _format_event(rec: dict[str, Any], no_color: bool) -> str | None:
     prefix = f"{grey}[{ts}]{reset} {blue}{rid}{reset}"
 
     if typ == "request_start":
-        model = rec.get("model", "?")
+        model = _clean_field(rec.get("model", "?"))
         stream = " stream" if rec.get("streaming") else ""
         return f"{prefix}  {bold}▶ request{reset} model={model}{stream}"
 
     if typ == "provider_attempt":
-        prov = rec.get("provider", "?")
+        prov = _clean_field(rec.get("provider", "?"))
         ki = rec.get("key_index", 0)
-        model = rec.get("model", "?")
+        model = _clean_field(rec.get("model", "?"))
         return f"{prefix}  → {prov}[k{ki}] {model}"
 
     if typ == "provider_response":
-        prov = rec.get("provider", "?")
+        prov = _clean_field(rec.get("provider", "?"))
         ki = rec.get("key_index", 0)
         ms = rec.get("duration_ms", 0)
         status = rec.get("status", "?")
@@ -106,7 +122,7 @@ def _format_event(rec: dict[str, Any], no_color: bool) -> str | None:
         return f"{prefix}  ← {prov}[k{ki}] {ms}ms {col_status} {glyph}{extra}"
 
     if typ == "request_complete":
-        prov = rec.get("provider", "?")
+        prov = _clean_field(rec.get("provider", "?"))
         green = "" if no_color else _GREEN
         return f"{prefix}  {green}■ complete{reset} via {prov}"
 
@@ -117,7 +133,7 @@ def _format_event(rec: dict[str, Any], no_color: bool) -> str | None:
         return f"{prefix}  {red}✗ failed{reset} phase={phase} tried=[{tried}]"
 
     if typ == "request_mid_stream_error":
-        prov = rec.get("provider", "?")
+        prov = _clean_field(rec.get("provider", "?"))
         red = "" if no_color else _RED
         return f"{prefix}  {red}~ mid-stream error{reset} via {prov}"
 
