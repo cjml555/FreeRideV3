@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import platform
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,11 @@ from freeride.server.app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+_skip_on_windows = pytest.mark.skipif(
+    platform.system() == "Windows",
+    reason="POSIX permission bits don't apply to Windows ACLs",
+)
+
 
 def _load_sync_dbs():
     path = REPO_ROOT / "services" / "telemetry" / "sync_dbs.py"
@@ -32,6 +38,7 @@ def _load_sync_dbs():
     return module
 
 
+@_skip_on_windows
 def test_event_log_and_directory_are_owner_only(tmp_path, monkeypatch):
     target = tmp_path / "state" / "events.jsonl"
     monkeypatch.setenv("FREERIDE_EVENTS_PATH", str(target))
