@@ -170,13 +170,11 @@ def _warn_malformed(value: str, problem: str) -> None:
     if fingerprint in _warned:
         return
     _warned.add(fingerprint)
-    head = "".join(ch for ch in value[:6] if ord(ch) < 128 and not ch.isspace())
     logging.getLogger(__name__).warning(
-        "ignoring an API key that %s (starts %r…, %d chars): fix the value in "
+        "ignoring an API key that %s (%d chars): fix the value in "
         "~/.freeride/.env or your shell; one key per variable, or a JSON array, "
         "or NAME_2/NAME_3 suffixes. `freeride doctor` points at the variable.",
         problem,
-        head,
         len(value),
     )
 

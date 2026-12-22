@@ -9,6 +9,7 @@ specific value; silently switching ports would break the bind.
 from __future__ import annotations
 
 import socket
+import os
 import sys
 
 import uvicorn
@@ -100,6 +101,22 @@ _build_provider_registry = build_provider_registry
 def cmd_serve(args) -> int:
     host = args.host
     port = args.port
+    # A non-loopback bind publishes an unauthenticated proxy that spends the
+    # operator's provider keys. Require an explicit shared secret before
+    # widening the bind (app.create_app enforces it on every route but /health).
+    loopback = {"127.0.0.1", "::1", "localhost", ""}
+    gateway_token = os.environ.get("FREERIDE_GATEWAY_TOKEN", "").strip()
+    if host not in loopback and not gateway_token:
+        print(
+            f"Error: refusing to listen on {host!r} without authentication.\n"
+            f"  A non-loopback bind exposes the proxy — and the provider keys it\n"
+            f"  spends — to anyone who can reach this port.\n"
+            f"  Set FREERIDE_GATEWAY_TOKEN=<secret> and pass the same value as\n"
+            f"  `Authorization: Bearer <secret>` from clients, or use\n"
+            f"  --host 127.0.0.1 (the default).",
+            file=sys.stderr,
+        )
+        return 1
     if _port_in_use(host, port):
         print(
             f"Error: {host}:{port} is already in use.\n"

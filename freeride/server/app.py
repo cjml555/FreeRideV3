@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Sequence
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from freeride import __version__
 from freeride.core import telemetry
@@ -173,6 +176,29 @@ def create_app(
     app.state.providers = list(providers or [])
     app.state.verbose = verbose
     app.state.provider_factory = provider_factory
+
+    # Optional shared-secret gate. With FREERIDE_GATEWAY_TOKEN set, every
+    # route except /health requires `Authorization: Bearer <token>` (or an
+    # `x-api-key` header). Without the token the gateway stays open and
+    # relies on the loopback bind — the documented posture in SECURITY.md —
+    # and cmd_serve refuses a non-loopback bind in that case.
+    gateway_token = os.environ.get("FREERIDE_GATEWAY_TOKEN", "").strip()
+
+    @app.middleware("http")
+    async def _gateway_auth(request: Request, call_next):
+        if not gateway_token or request.url.path == "/health":
+            return await call_next(request)
+        supplied = request.headers.get("authorization", "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = request.headers.get("x-api-key", "").strip()
+        if not secrets.compare_digest(supplied, gateway_token):
+            return JSONResponse(
+                {"error": {"message": "unauthorized", "type": "invalid_request_error"}},
+                status_code=401,
+            )
+        return await call_next(request)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

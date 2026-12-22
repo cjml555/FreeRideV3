@@ -64,12 +64,29 @@ def emit(event_type: str, **fields: Any) -> None:
         path = _path()
         with _LOCK:
             path.parent.mkdir(parents=True, exist_ok=True)
+            _tighten_permissions(path.parent, 0o700)
             _maybe_rotate(path)
-            with path.open("a", encoding="utf-8") as fh:
+            fd = os.open(str(path), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+            _tighten_permissions(path, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, separators=(",", ":")) + "\n")
     except Exception:
         # Event-logging must never break a real request. Log once and move on.
         logger.debug("event emit failed; continuing", exc_info=True)
+
+
+def _tighten_permissions(path: Path, mode: int) -> None:
+    """Best-effort chmod so the event log and ``~/.freeride`` stay owner-only.
+
+    The log carries credential fingerprints and request metadata, so it must
+    not inherit the process umask the way a plain ``open()`` would. Failures
+    (e.g. read-only or exotic filesystems) are non-fatal: the write path is
+    already best-effort and must never break a request.
+    """
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 def _maybe_rotate(path: Path) -> None:
